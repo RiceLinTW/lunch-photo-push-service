@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Env } from "../src/index.ts";
 import { checkMenusAndNotify, notificationPayload } from "../src/menu.ts";
+import { addSchool, sqliteD1 } from "./sqlite-d1.ts";
 
 interface State {
   schools: string[];
@@ -84,6 +85,17 @@ test("a photo claims the daily log and pushes once, with the school name in the 
   assert.equal((payloads[0] as { title: string }).title, "測試國小午餐照片已上傳");
   assert.match((payloads[0] as { url: string }).url, /schoolId=123/);
   assert.match((payloads[0] as { url: string }).url, /date=2026-09-04/);
+});
+
+test("the push title has the school name when the platform SchoolId differs from the school_code", async () => {
+  const { db, sqlite } = sqliteD1();
+  addSchool(sqlite, { code: "024701", name: "縣立清溝國小", county: "宜蘭縣", schoolId: "64736349" });
+  sqlite.prepare("INSERT INTO subscriptions (school_id, endpoint, p256dh, auth, created_at) VALUES ('64736349', 'https://push.test/1', 'key', 'auth', '2026-09-04')").run();
+  const fetcher = async (input: URL | RequestInfo) => Response.json(new URL(String(input)).pathname === "/offered/meal" ? { data: [{ BatchDataId: "batch" }] } : { data: [{ PicturePath: "photo" }] });
+  const titles: string[] = [];
+  const push = async (_target: unknown, payload: { title: string }) => { titles.push(payload.title); return new Response(null, { status: 201 }); };
+  await checkMenusAndNotify({ ...environment({ schools: [], subscriptions: [], logs: new Set() }), DB: db }, "https://frontend.test/", { now, fetch: fetcher as typeof fetch, push: push as never });
+  assert.deepEqual(titles, ["縣立清溝國小午餐照片已上傳"]);
 });
 
 test("a menu without photos writes no log and sends no push", async () => {

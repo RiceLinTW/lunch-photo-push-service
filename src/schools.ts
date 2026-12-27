@@ -41,15 +41,30 @@ export async function searchSchools(request: Request, db: D1Database): Promise<R
   return json({ ok: true, schools: result.results });
 }
 
+// The platform's SchoolId often differs from the official school_code, so map it
+// through verified_school_ids first. Fall back to school_code for schools with
+// no mapping and for ids stored before the authoritative mapping was imported.
+export async function findSchoolBySchoolId(
+  db: D1Database,
+  schoolId: string,
+): Promise<Pick<SchoolDirectoryRow, "school_name" | "county"> | undefined> {
+  const verified = await db.prepare(`SELECT d.school_name, d.county
+    FROM verified_school_ids v
+    JOIN school_directory d ON d.school_code = v.school_code
+    WHERE v.school_id = ?
+    ORDER BY v.school_code
+    LIMIT 1`).bind(schoolId).all<Pick<SchoolDirectoryRow, "school_name" | "county">>();
+  if (verified.results[0]) return verified.results[0];
+  const byCode = await db.prepare("SELECT school_name, county FROM school_directory WHERE school_code = ?")
+    .bind(schoolId).all<Pick<SchoolDirectoryRow, "school_name" | "county">>();
+  return byCode.results[0];
+}
+
 export async function lookupSchool(request: Request, db: D1Database): Promise<Response> {
   const url = new URL(request.url);
   const schoolId = url.searchParams.get("schoolId")?.trim() ?? "";
   if (!schoolId) return json({ ok: false, error: "schoolId is required" }, 400);
-  // Every successful resolve stores school_id === school_code, so a confirmed
-  // schoolId can always be looked back up as a school_code.
-  const result = await db.prepare("SELECT school_name, county FROM school_directory WHERE school_code = ?")
-    .bind(schoolId).all<Pick<SchoolDirectoryRow, "school_name" | "county">>();
-  const row = result.results[0];
+  const row = await findSchoolBySchoolId(db, schoolId);
   if (!row) return json({ ok: false });
   return json({ ok: true, school_name: row.school_name, county: row.county });
 }

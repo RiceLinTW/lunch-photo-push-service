@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { lookupSchool, randomSchool, resolveSchool, searchSchools } from "../src/schools.ts";
+import { addSchool, sqliteD1 } from "./sqlite-d1.ts";
 
 const schools = [
   { school_code: "024701", school_name: "縣立清溝國小", county: "宜蘭縣" },
@@ -84,21 +85,34 @@ test("resolve reports inconclusive after seven empty offerings without caching",
   assert.equal(calls, 7); assert.equal(db.cached, null);
 });
 
-class LookupStatement {
-  bindings: string[] = [];
-  private readonly sql: string;
-  constructor(sql: string) { this.sql = sql; }
-  bind(...values: string[]) { this.bindings = values; return this; }
-  async all<T>() {
-    assert.match(this.sql, /WHERE school_code = \?/);
-    const match = schools.find((school) => school.school_code === this.bindings[0]);
-    return { results: match ? [{ school_name: match.school_name, county: match.county }] as T[] : [] as T[] };
-  }
+function lookupDatabase(): D1Database {
+  const { db, sqlite } = sqliteD1();
+  addSchool(sqlite, { code: "024701", name: "縣立清溝國小", county: "宜蘭縣", schoolId: "64736349" });
+  addSchool(sqlite, { code: "333609", name: "市立公館國小", county: "臺北市", schoolId: "333609" });
+  addSchool(sqlite, { code: "010001", name: "尚未驗證國小", county: "新北市" });
+  // Contrived: one school's platform id is another school's official code.
+  addSchool(sqlite, { code: "555555", name: "代碼相同國小", county: "臺中市", schoolId: "64730001" });
+  addSchool(sqlite, { code: "666666", name: "平臺編號國小", county: "高雄市", schoolId: "555555" });
+  return db;
 }
 
-function lookupDatabase(): D1Database {
-  return { prepare: (sql: string) => new LookupStatement(sql) } as unknown as D1Database;
+async function lookup(schoolId: string): Promise<unknown> {
+  const response = await lookupSchool(new Request(`https://worker.test/api/schools/lookup?schoolId=${schoolId}`), lookupDatabase());
+  return response.json();
 }
+
+test("lookup finds a school whose platform SchoolId differs from its school_code", async () => {
+  assert.deepEqual(await lookup("64736349"), { ok: true, school_name: "縣立清溝國小", county: "宜蘭縣" });
+});
+
+test("lookup still accepts an official school_code, for older links and unverified schools", async () => {
+  assert.deepEqual(await lookup("024701"), { ok: true, school_name: "縣立清溝國小", county: "宜蘭縣" });
+  assert.deepEqual(await lookup("010001"), { ok: true, school_name: "尚未驗證國小", county: "新北市" });
+});
+
+test("lookup prefers the platform SchoolId when it collides with another school's school_code", async () => {
+  assert.deepEqual(await lookup("555555"), { ok: true, school_name: "平臺編號國小", county: "高雄市" });
+});
 
 test("lookup returns the school name and county for an already-confirmed schoolId", async () => {
   const response = await lookupSchool(new Request("https://worker.test/api/schools/lookup?schoolId=333609"), lookupDatabase());

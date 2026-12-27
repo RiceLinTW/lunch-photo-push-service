@@ -1,5 +1,6 @@
 import type { Env } from "./index.ts";
 import { recordDeliveryResult } from "./index.ts";
+import { findSchoolBySchoolId } from "./schools.ts";
 import { SOURCE_REQUEST_HEADERS } from "./source-headers.ts";
 import { sendWebPush, type PushTarget } from "./web-push.ts";
 
@@ -102,13 +103,8 @@ export async function checkMenusAndNotify(
         const subscriptions = await env.DB.prepare(
           "SELECT endpoint, p256dh, auth FROM subscriptions WHERE school_id = ?",
         ).bind(schoolId).all<SubscriptionRow>();
-        // A confirmed schoolId always equals the school_code it was verified against
-        // (see schools.ts resolveSchool), so this lookup is safe even though the two
-        // are conceptually different columns.
-        const directoryEntry = await env.DB.prepare(
-          "SELECT school_name FROM school_directory WHERE school_code = ?",
-        ).bind(schoolId).all<{ school_name: string }>();
-        const payload = notificationPayload(schoolId, date, frontendUrl, directoryEntry.results[0]?.school_name);
+        const school = await findSchoolBySchoolId(env.DB, schoolId);
+        const payload = notificationPayload(schoolId, date, frontendUrl, school?.school_name);
         await Promise.all(subscriptions.results.map(async (subscription) => {
           try {
             const response = await push(subscription, payload, {
